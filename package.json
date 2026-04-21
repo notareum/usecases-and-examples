@@ -1,0 +1,31 @@
+{
+  "name": "notareum-usecases-and-examples",
+  "version": "1.0.0",
+  "description": "Runnable use cases and examples for the Notareum Protocol SDK",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "01": "tsx 01-wallet-address-sharing/index.ts",
+    "02": "tsx 02-payment-requests/index.ts",
+    "03": "tsx 03-smart-contract-verification/index.ts",
+    "04": "tsx 04-nft-provenance/index.ts",
+    "05": "tsx 05-cross-chain-identity/index.ts",
+    "06": "tsx 06-exchange-deposit-verification/index.ts",
+    "07": "tsx 07-institutional-treasury/index.ts",
+    "08": "tsx 08-validator-staking/index.ts",
+    "09": "tsx 09-governance-voting/index.ts",
+    "10": "tsx 10-nota-file-operations/index.ts"
+  },
+  "dependencies": {
+    "@notareum/sdk": "file:../notareum-ts-sdk",
+    "ethers": "^6.13.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2"
+  },
+  "license": "MIT",
+  "author": "Notareum Labs"
+}

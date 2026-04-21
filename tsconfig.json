@@ -1,0 +1,29 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2022"],
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "forceConsistentCasingInFileNames": true,
+    "resolveJsonModule": true,
+    "allowImportingTsExtensions": false,
+    "noEmit": true,
+    "types": ["node"]
+  },
+  "include": [
+    "shared/**/*.ts",
+    "01-wallet-address-sharing/**/*.ts",
+    "02-payment-requests/**/*.ts",
+    "03-smart-contract-verification/**/*.ts",
+    "04-nft-provenance/**/*.ts",
+    "05-cross-chain-identity/**/*.ts",
+    "06-exchange-deposit-verification/**/*.ts",
+    "07-institutional-treasury/**/*.ts",
+    "08-validator-staking/**/*.ts",
+    "09-governance-voting/**/*.ts",
+    "10-nota-file-operations/**/*.ts"
+  ]
+}
