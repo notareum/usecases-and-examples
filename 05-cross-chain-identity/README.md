@@ -1,25 +1,50 @@
 # 05. Cross-Chain Identity
 
-Most users today have the same wallet address on several EVM chains
-(Ethereum, Polygon, Arbitrum, Base, Optimism...) and often non-EVM addresses
-too. Each chain has different security assumptions and fee markets, so the
-address alone is not enough to express identity.
+Most users have the same address on several EVM chains. Each chain has its
+own security assumptions and fee market, so "my address" really means a
+separate resource on each of them.
 
-Notareum handles this cleanly: a single identity can have multiple resources,
-one per chain. Each chain produces a different `resourceId` (because `chainId`
-is part of the hash), but the issuer signs across all of them to link them
-into a coherent identity.
+Notareum models it that way: one resource per chain, each with its own
+`resourceId` (the chain ID is part of the hash), and a file for each, all
+signed by the same key and minted on the one registry.
+
+## The control proof
+
+When a file is minted, the gate records what it could establish about the
+issuer's control of the resource:
+
+- `self`: the type is `address`, the identifier is the issuer's own account,
+  and the issuer signed as an externally owned account. That key is the same
+  on every EVM chain, so the signature proves control of the address on all
+  of them.
+- `claimed`: every other case. The issuer asserts an association and nothing
+  on-chain establishes it.
+
+A reader must show the two differently. In this example the three address
+files are `self` and the manifest that lists them is `claimed`.
 
 ## What this example demonstrates
 
-- Creating three `.nota` files for the same EVM address on
-  Ethereum mainnet, Polygon, and Arbitrum
-- Showing that the resource IDs differ per chain
-- Producing a single "identity manifest" `.nota` (type `"metadata"`) that
-  references all three
+- `ntm.registry.computeResourceId(type, chainId, identifier)`: three chains,
+  three `resourceId`s, computed locally
+- Three drafts signed with one key, and `deriveControlProof(...)`, which
+  works out locally what the gate will record
+- That the resource's chain and the registry's chain are different things: a
+  file about a Polygon address is minted on the registry chain
+- A manifest of type `"metadata"` (its identifier is a URI) whose metadata
+  lists the three files by `notaId`
+- A consumer following the manifest: each link is rebuilt from the chain with
+  `reconstruct`, verified, and counted only if it is registered, has the
+  manifest's issuer, and carries a `self` proof. The manifest alone proves
+  nothing
+- `ntm.registry.listMinted({ issuer })`
 
 ## Run
 
 ```bash
-npx tsx 05-cross-chain-identity/index.ts
+npm run 05
 ```
+
+Without a chain the resource IDs are computed and the three drafts are
+composed and signed. The mints, the manifest, and the consumer's side need a
+local chain (see the [root README](../README.md#running-against-a-local-chain)).

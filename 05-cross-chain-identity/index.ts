@@ -1,136 +1,165 @@
 /**
  * Example 05: Cross-Chain Identity
  *
- * The same EVM address can be declared on several chains. Each chain
- * produces a distinct Notareum resourceId, but the issuer can link them
- * together with a single "identity manifest" .nota of type "metadata".
+ * The same EVM address exists on Ethereum, Polygon and Arbitrum. Each one is
+ * a different resource with its own resourceId, and the owner mints a file
+ * for each from a single key. A manifest of type "metadata" then lists the
+ * three files.
+ *
+ * What this example adds: the control proof. An externally owned account's
+ * key is the same on every EVM chain, so its signature proves control of that
+ * address on all of them, and the gate records "self" for each. The manifest
+ * is only "claimed": it is a statement, not an address.
  */
 
-import { ethers } from "ethers";
-import { Notareum, ResourceType } from "@notareum/sdk";
-import { PROVIDER, CONTRACTS } from "../shared/config.js";
-import { section, step, kv } from "../shared/utils.js";
+import {
+  Notareum,
+  ResourceType,
+  composeNotaDraft,
+  computeNotaId,
+  deriveControlProof,
+  signNotaContent,
+} from "@notareum/sdk";
+import type { MintResult, NotaDraft, NotaSignature } from "@notareum/sdk";
+import { approveNota, chainTime, connect, newActor, nota, onChain } from "../shared/chain.js";
+import { exitWhenDone, kv, say, section, short, step } from "../shared/utils.js";
 
 interface ChainSpec {
   name: string;
   chainId: number;
-  network: string;
   label: string;
 }
 
+const CHAINS: ChainSpec[] = [
+  { name: "ethereum", chainId: 1, label: "ETH" },
+  { name: "polygon", chainId: 137, label: "POL" },
+  { name: "arbitrum", chainId: 42161, label: "ARB" },
+];
+
 async function main(): Promise<void> {
   section("Example 05: Cross-Chain Identity");
+  const chain = await connect();
 
-  // Same wallet, many chains. For EVM chains the address is identical
-  // because the derivation is chain-agnostic.
-  const user = ethers.Wallet.createRandom();
-  const ntm = Notareum({
-    provider: PROVIDER,
-    signer: user,
-    contracts: CONTRACTS,
-  });
-  kv("user address (same on all EVM)", user.address);
+  // One key. Four mints, so room for four mint fees.
+  const user = await newActor(chain, nota(40));
+  kv("User address (the same on every EVM chain)", user.address);
 
-  const chains: ChainSpec[] = [
-    { name: "ethereum", chainId: 1, network: "mainnet", label: "ETH" },
-    { name: "polygon", chainId: 137, network: "mainnet", label: "MATIC" },
-    { name: "arbitrum", chainId: 42161, network: "mainnet", label: "ARB" },
-  ];
+  const ntm = Notareum({ provider: chain.provider, signer: user, contracts: chain.contracts });
 
-  step(1, "Compute the resource ID on each chain.");
-  const idsByChain: Record<string, string> = {};
-  for (const c of chains) {
-    const rid = ntm.registry.computeResourceId(
-      ResourceType.ADDRESS,
-      c.chainId,
-      user.address
-    );
-    idsByChain[c.name] = rid;
-    kv(`${c.name} (chainId=${c.chainId})`, rid);
+  step(1, "One address, three chains, three resources.");
+  for (const c of CHAINS) {
+    // keccak256(abi.encodePacked(uint8 type, uint256 chainId, bytes identifier)), computed locally.
+    kv(`${c.name} (chainId ${c.chainId})`, ntm.registry.computeResourceId(ResourceType.ADDRESS, c.chainId, user.address));
   }
-  console.log(
-    "    note: same identifier, different chainIds -> different resourceIds."
-  );
+  say("The chain ID is part of the hash, so the same identifier gives three resourceIds.");
 
-  step(2, "Produce a signed .nota for each chain.");
-  const serializedByChain: Record<string, string> = {};
-  for (const c of chains) {
-    const builder = ntm.nota.create({
+  step(2, "The user composes and signs one draft per chain, with the one key.");
+  const issuedAt = await chainTime(chain);
+  const drafts: Array<{ spec: ChainSpec; draft: NotaDraft; signature: NotaSignature }> = [];
+  for (const spec of CHAINS) {
+    const draft = composeNotaDraft({
       type: "address",
-      chainName: c.name,
-      chainId: c.chainId,
-      network: c.network,
-      identifier: user.address,
-      name: `Primary wallet on ${c.label}`,
-      issuerName: "User",
-      issuerEntityType: "individual",
+      chain: { name: spec.name, chainId: spec.chainId },
+      resource: { identifier: user.address, name: `Primary wallet on ${spec.label}` },
+      issuer: { account: user.address, entityType: "individual" },
+      issuedAt,
     });
-    await builder.sign(user);
-    builder.validate();
-    serializedByChain[c.name] = builder.serialize();
-    kv(`${c.name} .nota bytes`, serializedByChain[c.name].length);
+    const signature = await signNotaContent(draft.content, chain.deployment, user);
+    drafts.push({ spec, draft, signature });
+    // What the gate will record, worked out locally from its published rule.
+    const proof = deriveControlProof(draft.content, signature.scheme, chain.deployment);
+    say(`${spec.name.padEnd(9)} notaId ${short(computeNotaId(draft.content, chain.deployment))}  control proof will be "${proof}"`);
   }
+  say("All three are signed for one registry. The resource's chain and the registry's chain");
+  say("are different things: a file about a Polygon address is still minted on the registry chain.");
 
-  step(3, "Build a single identity manifest that links all three.");
-  // A manifest is a type="metadata" .nota whose resource.metadata lists the
-  // child resources. The identifier is a stable user-chosen namespace.
-  const manifestIdentifier = `identity:${user.address}`;
-  const manifest = ntm.nota.create({
-    type: "metadata",
-    chainName: "ethereum",
-    chainId: 1,
-    network: "mainnet",
-    identifier: manifestIdentifier,
-    name: "Unified Identity Manifest",
-    description: "Links the same owner's addresses across multiple chains.",
-    resourceMetadata: {
-      purpose: "identity_manifest",
-      owner: user.address,
-      links: chains.map((c) => ({
-        chain: c.name,
-        chainId: c.chainId,
-        address: user.address,
-        resourceId: idsByChain[c.name],
-      })),
-    },
-    issuerName: "User",
-    issuerEntityType: "individual",
+  step(3, "The user mints the three files.");
+  const files = await onChain(chain, "registry.mint x3", async () => {
+    const minted: Array<{ spec: ChainSpec; result: MintResult }> = [];
+    for (const { spec, draft, signature } of drafts) {
+      const fees = await ntm.registry.quoteMintFees(draft);
+      if (fees.total > 0n) await approveNota(chain, user, chain.contracts.notaRegistry, fees.total);
+      const result = await ntm.registry.mint(draft, signature);
+      minted.push({ spec, result });
+      say(`${spec.name.padEnd(9)} ${short(result.notaId)}  receipt says control proof "${result.nota.receipt.controlProof}"`);
+    }
+    return minted;
   });
-  await manifest.sign(user);
-  manifest.validate();
-  const manifestSerialized = manifest.serialize();
-  kv("manifest bytes", manifestSerialized.length);
 
-  step(4, "A consumer verifies each link + the manifest signature.");
-  const parsedManifest = ntm.nota.parse(manifestSerialized);
-  ntm.nota.validate(parsedManifest);
-  const recovered = ethers.verifyMessage(
-    parsedManifest.signature.message,
-    parsedManifest.signature.signature
+  step(4, "The user mints a manifest that lists the three files.");
+  // The manifest refers to files by notaId, so it can only be written once
+  // they exist. Its identifier is a URI, as type "metadata" requires.
+  const manifest = await onChain(
+    chain,
+    "nota.create",
+    async () => {
+      const result = await ntm.nota.create({
+        type: "metadata",
+        chainName: "ethereum",
+        chainId: 1,
+        identifier: `identity:${user.address}`,
+        name: "Identity manifest",
+        description: "Lists the files the same owner minted for one address on several chains.",
+        issuerEntityType: "individual",
+        metadata: {
+          purpose: "identity_manifest",
+          links: files!.map(({ spec, result }) => ({
+            chain: spec.name,
+            chainId: spec.chainId,
+            notaId: result.notaId,
+            resourceId: result.resourceId,
+          })),
+        },
+      });
+      kv("manifest", `${short(result.notaId)}  control proof "${result.nota.receipt.controlProof}"`);
+      return result;
+    },
+    files
   );
-  kv(
-    "manifest signer ok",
-    recovered.toLowerCase() === parsedManifest.signature.address.toLowerCase()
+
+  step(5, "A consumer follows the manifest and checks every link against the registry.");
+  const consumer = Notareum({ provider: chain.provider, contracts: chain.contracts });
+  await onChain(
+    chain,
+    "manifest links",
+    async () => {
+      const { file, standing } = await consumer.nota.verify(manifest!.file);
+      kv("manifest", `${standing.label} Control: ${standing.controlProof}.`);
+      const links = file.metadata!.links as Array<{ chain: string; notaId: string }>;
+      for (const link of links) {
+        // Each linked file is rebuilt from the chain and judged on its own.
+        const linked = await consumer.nota.verify(await consumer.registry.reconstruct(link.notaId));
+        const sameIssuer = linked.file.content.issuer.account === file.content.issuer.account;
+        const ok =
+          sameIssuer && linked.standing.controlProof === "self" && linked.standing.state === "registered";
+        say(`${ok ? "✔" : "✘"} ${link.chain.padEnd(9)} ${linked.standing.label} Control: ${linked.standing.controlProof}. Same issuer: ${sameIssuer}.`);
+      }
+      say("A link counts because the linked file is registered, has the manifest's issuer, and");
+      say("carries a \"self\" control proof. The manifest by itself proves nothing: it is a claim.");
+    },
+    manifest
   );
 
-  for (const c of chains) {
-    const parsed = ntm.nota.parse(serializedByChain[c.name]);
-    const sigSigner = ethers.verifyMessage(
-      parsed.signature.message,
-      parsed.signature.signature
-    );
-    const ok =
-      sigSigner.toLowerCase() === parsed.signature.address.toLowerCase() &&
-      parsed.resource.identifier.toLowerCase() === user.address.toLowerCase();
-    kv(`${c.name} link ok`, ok);
-  }
+  step(6, "Everything this key has minted, straight from the registry's logs.");
+  await onChain(
+    chain,
+    "registry.listMinted",
+    async () => {
+      for (const entry of await consumer.registry.listMinted({ issuer: user.address })) {
+        say(`${entry.type.padEnd(8)} ${entry.chain.name.padEnd(9)} ${short(entry.notaId)}  ${entry.controlProof}`);
+      }
+    },
+    manifest
+  );
 
-  step(5, "Summary.");
-  console.log("    One key, one identity, three chains.");
-  console.log("    Same wallet. Different resource IDs. Linked via a signed manifest.");
+  step(7, "Summary.");
+  say("One key, one address, three chains: three registered files, each with a \"self\" proof.");
+  if (!chain.online) say("Without a chain only the drafts and their signatures exist. No file was created.");
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exitCode = 1;
-});
+main()
+  .catch((err) => {
+    console.error(err);
+    process.exitCode = 1;
+  })
+  .finally(exitWhenDone);
