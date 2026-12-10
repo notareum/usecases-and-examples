@@ -6,6 +6,7 @@
   "private": true,
   "scripts": {
     "typecheck": "tsc --noEmit",
+    "setup:local": "tsx shared/setup-local.ts",
     "01": "tsx 01-wallet-address-sharing/index.ts",
     "02": "tsx 02-payment-requests/index.ts",
     "03": "tsx 03-smart-contract-verification/index.ts",
