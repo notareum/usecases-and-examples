@@ -18,7 +18,7 @@
     "10": "tsx 10-nota-file-operations/index.ts"
   },
   "dependencies": {
-    "@notareum/sdk": "file:../notareum-ts-sdk",
+    "@notareum/sdk": "^2.0.0",
     "ethers": "^6.13.0"
   },
   "devDependencies": {
