@@ -3,34 +3,52 @@
 The canonical Notareum use case.
 
 Today, sharing a wallet address is terrifying. You paste it into a chat, the
-recipient has no way to verify it belongs to you, and a single character swap
-by an attacker or clipboard hijacker can redirect the funds. There is no trust
-layer.
+recipient has no way to check it, and a single character swapped by an
+attacker or a clipboard hijacker redirects the funds.
 
-A `.nota` file fixes that. The sender creates a signed, portable credential
-that binds:
+A `.nota` file fixes that. Alice mints a file for her address and sends the
+file instead of the string. Bob's wallet reads it, confirms it with the
+registry, and can then say something specific: this exact content was signed
+by this account, the registry holds it, and the signer controls the address.
 
-1. The wallet address.
-2. The chain context (name + EIP-155 chainId + network).
-3. An issuer identity.
-4. A cryptographic signature proving the address owner attests to all of the above.
+## The v1.1 flow
 
-The receiver parses the file, checks the signature, and sees something like
-"Verified: Alice (ETH)" before hitting send.
+In protocol v1.1 a `.nota` file is created by minting it. Until the mint
+transaction is final, what Alice has is a **draft**, and a draft is not a file.
+This example walks the mint flow one call at a time:
 
-## What this example demonstrates
+| Step | Call | Needs a chain |
+| --- | --- | --- |
+| Compose | `composeNotaDraft(input)` | No |
+| Preflight | `ntm.registry.check(draft)` | Yes |
+| Sign | `notaTypedData(...)`, `signNotaContent(...)` | No |
+| Fees | `ntm.registry.quoteMintFees(draft)`, then an ERC-20 `approve` | Yes |
+| Mint | `ntm.registry.mint(draft, signature)` | Yes |
 
-- Building an unsigned `.nota` file with `ntm.nota.create(...)`
-- Signing it with an ethers Signer
-- Serializing to JSON for transport
-- Parsing the received JSON
-- Validating structure
-- Recovering the signer address and confirming it matches the issuer
+`ntm.nota.create(input)` does all five in one call. They are separate here so
+you can see where the chain comes in.
 
-All of the above is fully offline. No contracts required.
+On Bob's side:
+
+- `readNota(bytes)` reads the file strictly, offline. The result is always
+  `unconfirmed`: the file is well formed and signed, but a receipt can be
+  fabricated.
+- `ntm.nota.verify(bytes)` adds the registry. For Alice's file the result is
+  `registered`, shown as "Registered. Not socially verified.", with a `self`
+  control proof because she signed for her own address.
+- Flipping one byte of the file makes the strict reader refuse it.
+- `ntm.registry.resolveAlias(alias)` returns the `notaId` her alias points to.
+
+**Registered is not verified.** The registry vouches for the content and the
+signature. Nobody has vouched for the name "Alice", and Bob's wallet says so.
 
 ## Run
 
 ```bash
-npx tsx 01-wallet-address-sharing/index.ts
+npm run 01
 ```
+
+Without a chain, Alice's draft is composed and signed, the registry steps are
+reported as skipped, and Bob's offline steps run on the specification's sample
+file instead. With a local chain (see the [root README](../README.md#running-against-a-local-chain))
+the whole flow runs and the minted file is saved under `out/`.
