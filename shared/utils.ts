@@ -2,8 +2,12 @@
  * Shared helper utilities for the Notareum examples.
  *
  * These helpers keep example code focused on the use case rather than
- * boilerplate formatting and error handling.
+ * boilerplate formatting. Everything that touches a chain is in `chain.ts`.
  */
+
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import type { NotaDraft, NotaFile, NotaStanding } from "@notareum/sdk";
 
 /**
  * Print a big section header so users can follow the script output.
@@ -31,6 +35,13 @@ export function kv(key: string, value: unknown): void {
 }
 
 /**
+ * Print an indented line of prose.
+ */
+export function say(message: string): void {
+  console.log(`    ${message}`);
+}
+
+/**
  * Stringify a value for console output, handling bigint and objects safely.
  */
 export function stringify(value: unknown): string {
@@ -48,34 +59,6 @@ export function stringify(value: unknown): string {
 }
 
 /**
- * Wrap an on-chain call. If it throws or times out, print a helpful message
- * instead of crashing the whole script. Returns the result or undefined on
- * failure. A short timeout keeps the demo responsive when pointed at a dead
- * RPC endpoint (the default placeholder case).
- */
-export async function tryOnChain<T>(
-  label: string,
-  fn: () => Promise<T>,
-  timeoutMs = 4000
-): Promise<T | undefined> {
-  const timeout = new Promise<never>((_, reject) =>
-    setTimeout(() => reject(new Error(`timeout after ${timeoutMs}ms`)), timeoutMs)
-  );
-  try {
-    const result = await Promise.race([fn(), timeout]);
-    console.log(`    on-chain [${label}] ok`);
-    return result;
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    console.log(`    on-chain [${label}] skipped (${truncate(msg, 120)})`);
-    console.log(
-      "    note: deploy the Notareum contracts and set RPC_URL to run this call for real."
-    );
-    return undefined;
-  }
-}
-
-/**
  * Truncate a string to at most `max` characters with an ellipsis.
  */
 export function truncate(s: string, max: number): string {
@@ -84,20 +67,103 @@ export function truncate(s: string, max: number): string {
 }
 
 /**
+ * Shorten a hash or signature for display: the start and the end.
+ */
+export function short(hex: string, head = 10, tail = 8): string {
+  if (hex.length <= head + tail + 1) return hex;
+  return `${hex.slice(0, head)}…${hex.slice(-tail)}`;
+}
+
+/**
  * Format NOTA amounts (18 decimals) for display.
  */
 export function formatNota(amount: bigint): string {
   const whole = amount / 10n ** 18n;
   const frac = amount % 10n ** 18n;
-  if (frac === 0n) return `${whole.toString()} NOTA`;
-  return `${whole.toString()}.${frac.toString().padStart(18, "0").replace(/0+$/, "")} NOTA`;
+  if (frac === 0n) return `${whole.toLocaleString("en-US")} NOTA`;
+  return `${whole.toLocaleString("en-US")}.${frac.toString().padStart(18, "0").replace(/0+$/, "")} NOTA`;
 }
 
 /**
- * Force the process to exit after a successful run. Useful for examples that
- * issue on-chain calls: ethers keeps its provider's internal timers alive
- * even after `tryOnChain` times out, which would otherwise hang Node after
- * `main()` resolves.
+ * Format a Unix time in seconds as an ISO timestamp.
+ */
+export function formatTime(seconds: number | bigint): string {
+  return new Date(Number(seconds) * 1000).toISOString();
+}
+
+/**
+ * A short random suffix. Aliases are first come, first served, so a script
+ * that mints one needs a name no earlier run has taken.
+ */
+export function runTag(): string {
+  return Math.random().toString(16).slice(2, 8).padEnd(6, "0");
+}
+
+/**
+ * Print the parts of a draft a person would check before signing it.
+ */
+export function showDraft(draft: NotaDraft): void {
+  const c = draft.content;
+  kv("type", c.type);
+  kv("chain", `${c.chain.name} (chainId ${c.chain.chainId}, ${c.chain.network})`);
+  kv("identifier", c.resource.identifier);
+  if (c.resource.name) kv("name", c.resource.name);
+  if (c.resource.alias) kv("alias", c.resource.alias);
+  kv("issuer", `${c.issuer.account}${c.issuer.name ? ` (says it is "${c.issuer.name}")` : ""}`);
+  kv("issuedAt", formatTime(c.issuedAt));
+  if (c.expiresAt !== 0) kv("expiresAt", formatTime(c.expiresAt));
+  kv("metadata", draft.metadata === null ? "none" : `${draft.metadata.length} bytes of canonical JSON`);
+}
+
+/**
+ * Print what a reader may say about a file: the display state and the reasons.
+ */
+export function showStanding(standing: NotaStanding): void {
+  kv("state", standing.state);
+  kv("shown to the user as", standing.label);
+  kv(
+    "control of the resource",
+    standing.controlProof === "self" ? "self (the gate established it at mint)" : "claimed (by the issuer)"
+  );
+  if (standing.canonical !== null) kv("canonical file for the resource", standing.canonical);
+  for (const note of standing.notes) say(`note: ${note}`);
+}
+
+/**
+ * Print who a file says it is from and what it is about.
+ */
+export function showFile(file: NotaFile): void {
+  kv("notaId", file.notaId);
+  kv("resource", `${file.content.type} ${file.content.resource.identifier} on ${file.content.chain.name}`);
+  kv("issuer account", file.content.issuer.account);
+  kv("signature", file.signatureVerified ? "recovers to the issuer account" : "not checkable offline (ERC-1271)");
+}
+
+/**
+ * The two sample files from the protocol specification, bundled in `samples/`.
+ *
+ * Their receipts are placeholders: no mint transaction produced them. That
+ * makes them good for showing what an offline read can and cannot establish.
+ */
+export function sampleFile(name: "address-registered.nota" | "address-verified.nota"): Uint8Array {
+  const path = fileURLToPath(new URL(`../samples/${name}`, import.meta.url));
+  return new Uint8Array(readFileSync(path));
+}
+
+/**
+ * Save a minted file under `out/` (gitignored) and return where it went. Only
+ * a minted file gets the `.nota` extension; a draft is never written as one.
+ */
+export function saveNota(fileName: string, file: Uint8Array): string {
+  const dir = fileURLToPath(new URL("../out/", import.meta.url));
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(dir + fileName, file);
+  return `out/${fileName}`;
+}
+
+/**
+ * Force the process to exit once the script is done. ethers can keep sockets
+ * and timers alive after the last call, which would otherwise hold Node open.
  */
 export function exitWhenDone(): void {
   // Give any pending stdout flush a tick, then force exit.
@@ -105,13 +171,13 @@ export function exitWhenDone(): void {
 }
 
 /**
- * Seconds in common durations, useful for veNOTA lock windows.
+ * Seconds in the durations the veNOTA example uses.
  */
 export const DURATIONS = {
-  ONE_WEEK: 60n * 60n * 24n * 7n,
-  ONE_MONTH: 60n * 60n * 24n * 30n,
-  SIX_MONTHS: 60n * 60n * 24n * 182n,
+  ONE_DAY: 60n * 60n * 24n,
+  /** The shortest veNOTA lock: 91 days. */
+  MIN_LOCK: 60n * 60n * 24n * 91n,
   ONE_YEAR: 60n * 60n * 24n * 365n,
-  TWO_YEARS: 60n * 60n * 24n * 365n * 2n,
-  FOUR_YEARS: 60n * 60n * 24n * 365n * 4n,
+  /** The longest veNOTA lock: 1,461 days. */
+  MAX_LOCK: 60n * 60n * 24n * 1461n,
 };
