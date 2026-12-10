@@ -1,155 +1,167 @@
 /**
  * Example 07: Institutional Treasury
  *
- * A foundation registers its treasury wallet and requests INSTITUTIONAL
- * verification. Counterparties then verify the .nota + on-chain record
- * before wiring large transfers.
+ * A foundation mints a .nota file for its treasury and requests INSTITUTIONAL
+ * social verification: the largest quorum and the highest fee. A counterparty
+ * about to wire a large transfer reads the file while the request is open.
+ *
+ * Example 03 plays the validators and reaches VERIFIED. This one does not: a
+ * quorum of fifteen independent validators is not something a script should
+ * pretend to be. It stops where an institution really stops, with a file that
+ * is registered, pending, and not yet good enough for the counterparty.
  */
 
 import { ethers } from "ethers";
 import {
+  NotaStatus,
   Notareum,
-  ResourceType,
   VerificationLevel,
-  VerificationStatus,
+  composeNotaDraft,
+  computeNotaId,
+  signNotaContent,
 } from "@notareum/sdk";
-import { PROVIDER, DEMO_WALLET, CONTRACTS } from "../shared/config.js";
-import { section, step, kv, tryOnChain, formatNota, exitWhenDone } from "../shared/utils.js";
+import {
+  approveNota,
+  chainTime,
+  connect,
+  engineIsOperator,
+  mined,
+  newActor,
+  nota,
+  onChain,
+  skip,
+} from "../shared/chain.js";
+import {
+  exitWhenDone,
+  formatNota,
+  kv,
+  runTag,
+  say,
+  section,
+  showDraft,
+  showStanding,
+  step,
+} from "../shared/utils.js";
 
 async function main(): Promise<void> {
   section("Example 07: Institutional Treasury");
+  const chain = await connect();
 
-  const treasurySigner = DEMO_WALLET;
-  const ntm = Notareum({
-    provider: PROVIDER,
-    signer: treasurySigner,
-    contracts: CONTRACTS,
-  });
+  // The foundation's issuing key. Online it gets gas money and 2,110 NOTA:
+  // 2,000 for the INSTITUTIONAL request, 100 for the alias, room for a mint fee.
+  const foundation = await newActor(chain, nota(2110));
+  kv("Foundation issuer account", foundation.address);
 
-  const treasuryAddress = "0xBe9895146f7AF43049ca1c1AE358B0541Ea49704"; // illustrative
-  const chainId = 1;
+  // Stands in for the foundation's multisig on Ethereum. The issuer account
+  // is not the treasury, so the control proof will be "claimed": establishing
+  // that the foundation controls the multisig is the validators' work.
+  const treasury = ethers.Wallet.createRandom().address;
+  kv("Treasury", treasury);
 
-  step(1, "Read the INSTITUTIONAL verification fee from the Fee Manager.");
-  await tryOnChain("getVerificationFee(INSTITUTIONAL)", async () => {
-    const fee = await ntm.fee.getVerificationFee(VerificationLevel.INSTITUTIONAL);
+  const ntm = Notareum({ provider: chain.provider, signer: foundation, contracts: chain.contracts });
+  const level = VerificationLevel.INSTITUTIONAL;
+
+  step(1, "Read what INSTITUTIONAL verification costs and how many validators it takes.");
+  const terms = await onChain(chain, "verification fee and quorum", async () => {
+    // Prices live where they are charged: verification fees on the engine.
+    const [fee, quorum] = await Promise.all([
+      ntm.verification.getVerificationFee(level),
+      ntm.verification.getQuorum(level),
+    ]);
     kv("fee", formatNota(fee));
-    return fee;
+    kv("quorum", `${quorum} validators`);
+    return { fee, quorum };
   });
 
-  step(2, "Register the treasury address as a resource.");
-  const resourceId = ntm.registry.computeResourceId(
-    ResourceType.ADDRESS,
-    chainId,
-    treasuryAddress
-  );
-  kv("resourceId", resourceId);
-
-  // Bind a hash of the foundation's legal/KYC package into the resource
-  // registration so validators can cross-check it off-chain.
-  const kycProofHash = ethers.keccak256(
+  step(2, "Foundation composes and signs the content for its treasury.");
+  // The legal package stays off-chain. Only its hash is published, so that a
+  // validator who is shown the package can tell it is the one that was meant.
+  const kycPackageHash = ethers.keccak256(
     ethers.toUtf8Bytes(
-      JSON.stringify({
-        entity: "Acme Foundation",
-        jurisdiction: "Delaware, USA",
-        ein: "00-0000000",
-        kycProvider: "Acme KYC Partners",
-        proofVersion: 1,
-      })
+      JSON.stringify({ entity: "Acme Foundation", jurisdiction: "Delaware, USA", provider: "Acme KYC Partners", version: 1 })
     )
   );
-  kv("kycProofHash", kycProofHash);
-
-  await tryOnChain("registerResource(ADDRESS)", async () => {
-    const txHash = await ntm.registry.registerResource(
-      ResourceType.ADDRESS,
-      chainId,
-      treasuryAddress,
-      kycProofHash,
-      "acme.foundation.treasury"
-    );
-    kv("tx hash", txHash);
-    return txHash;
-  });
-
-  step(3, "Request INSTITUTIONAL verification.");
-  await tryOnChain("requestVerification(INSTITUTIONAL)", async () => {
-    const txHash = await ntm.verification.requestVerification(
-      resourceId,
-      VerificationLevel.INSTITUTIONAL
-    );
-    kv("tx hash", txHash);
-    return txHash;
-  });
-
-  step(4, "Issue a .nota stating the claimed institutional status.");
-  const builder = ntm.nota.create({
+  const draft = composeNotaDraft({
     type: "address",
-    chainName: "ethereum",
-    chainId,
-    network: "mainnet",
-    identifier: treasuryAddress,
-    name: "Acme Foundation Treasury",
-    alias: "acme.foundation.treasury",
-    description: "Institutional-grade treasury wallet. KYC on file with Acme KYC Partners.",
-    resourceMetadata: {
-      requestedVerificationLevel: "institutional",
-      kycProofHash,
-      kycProvider: "Acme KYC Partners",
-      entity: {
-        name: "Acme Foundation",
-        jurisdiction: "Delaware, USA",
-        ein: "00-0000000",
-      },
+    chain: { name: "ethereum", chainId: 1 },
+    resource: {
+      identifier: treasury,
+      name: "Acme Foundation Treasury",
+      alias: `acme-foundation-${runTag()}.nota`,
+      description: "Treasury multisig of the Acme Foundation.",
     },
-    issuerName: "Acme Foundation",
-    issuerEntityType: "organization",
+    issuer: { account: foundation.address, name: "Acme Foundation", entityType: "organization" },
+    metadata: {
+      entity: { name: "Acme Foundation", jurisdiction: "Delaware, USA" },
+      kycProvider: "Acme KYC Partners",
+      kycPackageHash,
+    },
+    issuedAt: await chainTime(chain),
   });
-  await builder.sign(treasurySigner);
-  builder.validate();
-  const serialized = builder.serialize();
-  kv("serialized bytes", serialized.length);
+  showDraft(draft);
+  const signature = await signNotaContent(draft.content, chain.deployment, foundation);
+  const notaId = computeNotaId(draft.content, chain.deployment);
+  kv("notaId", notaId);
+
+  step(3, "Foundation mints the file.");
+  const minted = await onChain(chain, "registry.mint", async () => {
+    const fees = await ntm.registry.quoteMintFees(draft);
+    if (fees.total > 0n) await approveNota(chain, foundation, chain.contracts.notaRegistry, fees.total);
+    const result = await ntm.registry.mint(draft, signature);
+    kv("file", `${result.fileName} (${result.file.length} bytes)`);
+    return result;
+  });
+
+  step(4, "Foundation requests INSTITUTIONAL verification.");
+  const requested = await onChain(
+    chain,
+    "verification.requestVerification",
+    async () => {
+      if (!(await engineIsOperator(chain))) {
+        throw new Error(
+          "the VerificationEngine does not hold ROLE_OPERATOR, so it cannot mark a file PENDING. On a local node, run `npm run setup:local`"
+        );
+      }
+      await approveNota(chain, foundation, chain.contracts.verificationEngine, terms!.fee);
+      await mined(chain, ntm.verification.requestVerification(notaId, level));
+      const counts = await ntm.verification.getAttestations(notaId);
+      const request = await ntm.verification.getVerificationRequest(counts.requestId);
+      kv("request", `#${counts.requestId}, ${formatNota(request!.feeDeposited)} deposited`);
+      kv("status", NotaStatus[(await ntm.registry.getNota(notaId))!.status]);
+      return counts;
+    },
+    minted,
+    terms
+  );
 
   // ---------------------------------------------------------------------------
-  // Counterparty side
+  // Counterparty
   // ---------------------------------------------------------------------------
 
-  step(5, "Counterparty parses the .nota.");
-  const parsed = ntm.nota.parse(serialized);
-  ntm.nota.validate(parsed);
-  const recovered = ethers.verifyMessage(
-    parsed.signature.message,
-    parsed.signature.signature
-  );
-  kv(
-    "signer ok",
-    recovered.toLowerCase() === parsed.signature.address.toLowerCase()
-  );
+  step(5, "A counterparty is handed the file and confirms it with the registry.");
+  const counterparty = Notareum({ provider: chain.provider, contracts: chain.contracts });
+  const seen = await onChain(chain, "nota.verify", () => counterparty.nota.verify(minted!.file), requested);
+  if (seen) {
+    showStanding(seen.standing);
+    const counts = await counterparty.verification.getAttestations(notaId);
+    kv("attestations so far", `${counts.approvals + counts.rejections} of ${terms!.quorum}`);
+  }
 
-  step(6, "Counterparty resolves the on-chain status.");
-  const info = await tryOnChain("getResource", async () =>
-    ntm.registry.getResource(resourceId)
-  );
-
-  if (info) {
-    const statusName =
-      VerificationStatus[info.verificationStatus as VerificationStatus] ??
-      String(info.verificationStatus);
-    kv("on-chain status", statusName);
-    kv(
-      "proofHash agrees with .nota",
-      info.proofHash.toLowerCase() === kycProofHash.toLowerCase()
-    );
-    if (info.verificationStatus === VerificationStatus.VERIFIED) {
-      console.log("    ✔ Treasury is registry-verified at INSTITUTIONAL level.");
-    } else {
-      console.log(
-        "    ! On-chain status is not yet VERIFIED. Wait for validator quorum."
-      );
-    }
+  step(6, "Counterparty applies its own rule for a large transfer.");
+  if (!seen) {
+    skip("there is no confirmed file, so there is nothing to decide");
   } else {
-    console.log(
-      "    (on-chain step skipped; the .nota alone asserts the claim but is not a proof)"
-    );
+    const { standing } = seen;
+    const good = standing.state === "socially-verified" && standing.level === "institutional" && standing.canonical === true;
+    if (good) {
+      say("✔ Socially verified at INSTITUTIONAL level and canonical. The transfer may proceed.");
+    } else {
+      say(`! "${standing.label}" is not enough for this transfer.`);
+      say("  The file is registered: the foundation's issuer account signed it and the registry holds it.");
+      say("  The treasury address is claimed, and no validator has attested to the claim yet.");
+      say("  The counterparty waits, and checks the registry again before it sends anything.");
+      say("  Asking for verification is not verification.");
+    }
   }
 }
 
